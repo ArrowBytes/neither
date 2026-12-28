@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>neither</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#4a4540;overscroll-behavior:none}
+canvas{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);image-rendering:pixelated;touch-action:none;cursor:none;user-select:none;-webkit-user-select:none}
+</style>
+<canvas id="c" width="320" height="200"></canvas>
+<script>
+'use strict';
+const W=320,H=200,N=W*H,Q=5,D=2,KEEP=900,FREE=255;
+let seed=0x5EED;
+const srnd=()=>{seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+const r5=()=>Math.random()*5|0;
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+
+/* every cell renews once per D, each at its own instant */
+const order=new Uint32Array(N);
+for(let i=0;i<N;i++)order[i]=i;
+for(let i=N-1;i>0;i--){const j=srnd()*(i+1)|0,t=order[i];order[i]=order[j];order[j]=t}
+
+const layers=new Map();let minE=0,now=0,origin=null;
+function layer(e){let a=layers.get(e);if(!a){a=new Uint8Array(N).fill(FREE);layers.set(e,a)}return a}
+
+/* the hand */
+const TR=32768,TM=TR-1,tx=new Float32Array(TR),ty=new Float32Array(TR),tv=new Uint8Array(TR);
+const hand={x:160,y:100,own:false,moved:0};
+function handAt(t){const f=Math.max(0,t*10),i=Math.floor(f),k=f-i,a=i&TM,b=Math.min(i+1,Math.max(0,Math.floor(now*10)))&TM;
+  return[tx[a]+(tx[b]-tx[a])*k,ty[a]+(ty[b]-ty[a])*k]}
+function before(t){ /* whoever had it first */
+  const a=t*Math.PI/21;return[160+64*Math.sin(a)+22*Math.sin(3*a+.6),100+34*Math.sin(2*a)+12*Math.cos(5*a)]}
+
+/* residents */
+let res=[];
+function gene(m){let s=seed;seed=m*7919+13;const g={deg:2+(srnd()*4|0),n:1+(srnd()*2|0),wob:.16+srnd()*.34,arms:srnd()*2|0,
+  b:.7+srnd()*.9,ax:4+srnd()*13,ay:4+srnd()*13,fx:11+srnd()*20,fy:9+srnd()*17,spin:(srnd()-.5)*.3,v:(srnd()-.5)*.06,size:46+srnd()*22,q:srnd()*6.28};seed=s;return g}
+function settle(m,w,mask){const r={m,w,g:gene(m),mask:mask||null,rx:[],ry:[],p:0};res.push(r);res.sort((a,b)=>a.m-b.m);return r}
+function pose(r,t){for(let k=0;k<r.g.deg;k++){const T=t-k*r.m*D,a=handAt(T),b=handAt(T-.7),c=handAt(T-1.4),h=[(a[0]+b[0]+c[0])/3,(a[1]+b[1]+c[1])/3];r.rx[k]=h[0];r.ry[k]=h[1]}}
+function body(r,x,y,t){
+  if(r.mask){return r.mask[(y|0)*W+(x|0)]}
+  const g=r.g,d=g.deg,s=1/g.size;let a=1,b=0;
+  const X=x+g.ax*Math.sin(y/g.fx+t*.11+g.q),Y=y+g.ay*Math.sin(x/g.fy-t*.09);
+  for(let k=0;k<d;k++){const u=(X-r.rx[k])*s,v=(Y-r.ry[k])*s,c=a*u-b*v;b=a*v+b*u;a=c}
+  const lr=.5*Math.log(a*a+b*b+1e-12)/d,th=Math.atan2(b,a);
+  const rr=lr+g.wob*Math.sin(g.n*th+g.spin*t+g.q)+.1*Math.sin(2*th-g.spin*1.7*t);
+  if(rr>0)return 0;
+  if(rr>-.07)return 3;
+  if(lr<-1.35)return lr<-1.9?0:3;
+  let z=-rr*g.b+th*g.arms/6.2832+t*g.v;z-=Math.floor(z);
+  return z<.16?0:1+((z-.16)/.84*4|0)}
+
+/* whoever had it first */
+const one=new Uint8Array(N);
+{const cap=(x,y,a,b,c,d,r0,r1)=>{const vx=c-a,vy=d-b,k=clamp(((x-a)*vx+(y-b)*vy)/(vx*vx+vy*vy),0,1);return Math.hypot(x-a-vx*k,y-b-vy*k)-(r0+(r1-r0)*k)};
+ const L=[[163,30,162,41,11,9],[161,44,160,60,6,8],[146,64,174,63,9,9],[160,66,159,108,17,13],[143,65,133,112,7,5],[133,112,131,166,5,3.5],[177,64,186,110,7,5],[186,110,185,168,5,3.5],[153,110,150,150,9,7],[150,150,149,193,7,4],[166,110,168,150,9,7],[168,150,170,193,7,4]];
+ for(let i=0;i<N;i++){let d=99;for(const l of L)d=Math.min(d,cap(i%W,i/W|0,...l));one[i]=d>0?0:d>-2?3:1+((-d/3.1|0)%4)}}
+let deep=null,since=180;
+const port=new Float32Array(N),mark=new Uint8Array(N);
+function tread(x,y){x|=0;y|=0;for(let j=-6;j<7;j++)for(let i=-6;i<7;i++){const X=x+i,Y=y+j,d=i*i+j*j;if(d>40||X<0||Y<0||X>=W||Y>=H)continue;
+  const p=Y*W+X,v=port[p]+=Math.exp(-d/14);mark[p]=v<.25?0:1+(Math.log2(1+v*3)*1.6|0)%4}}
+const two=()=>{if(!deep)return hold?0:.03;const a=lag(),b=now-deep.t,k=(u,v)=>Math.exp(-((a-u)**2+(b-v)**2)/7);return .86*Math.max(k(6,16),k(16,6))};
+const drift=()=>clamp(.07+(now-180)/1800*.11,.07,.18);
+
+let att=-1;
+function shares(){let s=0;for(const r of res){r.e=r.w*(1+(att>0?14*Math.exp(-(((att-r.m*D)/3)**2)):0));s+=r.e}
+  const k=(1-drift())/Math.max(1,s);let c=0;for(const r of res){c+=r.e*k;r.p=c}}
+function births(t1,t2){
+  const c1=Math.floor(t1/D*N),c2=Math.floor(t2/D*N);if(c2<=c1)return;
+  shares();const oq=1-drift(),dk=two();let P3,P8,P11;const R=res,n=R.length,par=[];let ce=-1,L;for(const r of R)pose(r,t2);
+  for(let c=c1;c<c2;c++){const e=Math.floor(c/N)+1,p=order[c-(e-1)*N];
+    if(e!==ce){ce=e;L=layer(e);for(let i=0;i<n;i++)par[i]=layers.get(e-R[i].m);P3=layers.get(e-3);P8=layers.get(e-8);P11=layers.get(e-11)}
+    if(L[p]!==FREE)continue;
+    if(away){L[p]=Math.random()<.9?(away.f[p]+away.m[p])%Q:r5();continue}
+    if(P11&&Math.random()<dk){L[p]=(P3[p]+P8[p]+5-P11[p]+mark[p])%Q;continue}
+    const q=Math.random();let v=FREE;
+    for(let i=0;i<n;i++)if(q<R[i].p){const P=par[i];if(P&&P[p]!==FREE)v=(P[p]+body(R[i],p%W,p/W|0,t2))%Q;break}
+    if(v===FREE&&origin&&q>oq)v=(origin[p]+one[p])%Q;
+    L[p]=v===FREE?r5():v}}
+function moment(t,out){
+  if(t<minE*D){out.set(origin);return out}
+  const u=t/D,e=Math.floor(u),A=layers.get(e),B=layers.get(e+1),n=(u-e)*N|0;
+  out.set(A);if(B)for(let i=0;i<n;i++){const p=order[i];out[p]=B[p]}return out}
+
+/* a moment that has not happened is decided by being looked at, and then it is what happens */
+const fut={m:0,g:gene(-4),mask:null,rx:[],ry:[]};fut.g.deg=3;
+function guess(t){let r=null;for(const q of res)if(q.m*D>=t-now&&(!r||q.w>r.w))r=q;
+  if(r)return handAt(t-r.m*D);const a=handAt(now),b=handAt(now-1);return[clamp(a[0]+(a[0]-b[0])*(t-now),0,W),clamp(a[1]+(a[1]-b[1])*(t-now),0,H)]}
+function foresee(t){const u=t/D,e=Math.floor(u),A=layer(e),B=layer(e+1),n=(u-e)*N|0,E0=Math.floor(now/D),k=(now/D-E0)*N|0;
+  for(let i=0;i<3;i++){const h=i?guess(now+(t-now)*i/2):handAt(now);fut.rx[i]=h[0];fut.ry[i]=h[1]}
+  for(let i=0;i<N;i++){const p=order[i],X=i<n?B:A,f=i<n?e+1:e;if(X[p]!==FREE)continue;
+    if(f<=(i<k?E0+1:E0))continue;
+    X[p]=Math.random()<.9?(cur[p]+5-body(fut,p%W,p/W|0,now))%Q:r5()}}
+
+/* habits */
+const S=new Float32Array(301);let habT=0,lastBirth=-99;
+function habits(){
+  for(let m=2;m<=300;m++)S[m]*=.985;
+  if(now-hand.moved>1.5)return;
+  const h=handAt(now),sim=new Float32Array(301);let mean=0,c=0,far=0;
+  for(let m=2;m<=300;m++){const t=now-m*D;if(t<minE*D)break;for(let u=0;u<D;u+=.5){const q=handAt(t+u);far=Math.max(far,(q[0]-h[0])**2+(q[1]-h[1])**2)}
+    if(far<900)continue;c++;let best=1e9; /* to do it twice you must have gone away */
+    for(const o of[-.4,0,.4]){const q=handAt(t+o),d=(q[0]-h[0])**2+(q[1]-h[1])**2;if(d<best)best=d}
+    sim[m]=tv[Math.floor(t*10)&TM]?Math.exp(-best/392):0;mean+=sim[m]}
+  mean/=c||1;for(let m=2;m<=300;m++)if(sim[m])S[m]=Math.max(0,S[m]+sim[m]-mean);
+  let bm=0;for(let m=2;m<=300;m++)if(S[m]>S[bm])bm=m;
+  if(S[bm]>5&&now-lastBirth>15){const k=!res.some(r=>r.m===bm);inhabit(bm);if(k)say(bm*D+' IS INHABITED')}}
+function inhabit(m,mask){lastBirth=now;for(let i=0;i<=300;i++)S[i]*=.3;
+  const o=res.find(r=>r.m===m);if(o){o.w=Math.min(2,o.w+.8);if(mask)o.mask=mask;return o}
+  if(res.length>6)res.splice(res.indexOf(res.reduce((a,b)=>a.w<b.w?a:b)),1);return settle(m,1.2,mask)}
+
+let idle=0,loop=null;
+const chief=()=>res.reduce((a,b)=>!a||b.w>a.w?b:a,null);
+function seize(){const r=chief();if(!r||r.w<.3)return;loop={at:hand.moved,L:r.m*D,t0:now};hold={lag:r.m*D,it:1}}
+function alive(){idle=0;if(loop){loop=null;if(hold&&hold.it)hold=null}}
+const stays=()=>{const a=now-since;if(a<420||hold)return null;const r=chief();return r&&r.w>.4?r:null};
+function advance(dt){const t=now+dt;
+  if(loop){const q=handAt(Math.max(minE*D,loop.at-loop.L)+(now-loop.t0)%loop.L);hand.x=q[0];hand.y=q[1];hand.moved=now}
+  else if(hand.own&&!hold&&(idle+=dt)>45){if(idle-dt<=45&&chief()&&chief().w>=.3)say(chief().m*D+' IS HOLDING YOU',5,true);if(idle>50.5)seize()}
+  for(let i=Math.floor(now*10)+1;i<=Math.floor(t*10);i++){
+    if(!hand.own){const b=before(i/10);hand.x=b[0];hand.y=b[1]}else if(now-hand.moved<.3)tread(hand.x,hand.y)
+    tx[i&TM]=hand.x;ty[i&TM]=hand.y;tv[i&TM]=(!hand.own||now-hand.moved<.6)?1:0}
+  const o=now;now=t;if(away&&(now>away.till||!hold))away=null;births(o,t);store();
+  const e=Math.floor(now/D)-KEEP;while(minE<e)layers.delete(minE++);
+  if(hand.own&&now-habT>1){habT=now;habits()}
+  for(const r of res){r.w*=Math.exp(-dt/300);if(att>0&&Math.abs(att-r.m*D)<2.5)r.w=Math.min(2,r.w+dt*.04)}
+  const x=res.findIndex(r=>r.w<.07);if(x>=0){say(res[x].m*D+' IS EMPTY');res.splice(x,1)}
+  if(buf&&now-bufT>1.6)utter()}
+
+/* holding */
+let hold=null,g=0;const cur=new Uint8Array(N),held=new Uint8Array(N),view=new Uint8Array(N),skin=new Uint8Array(N);
+const lag=()=>!hold?0:hold.lag!==undefined?hold.lag:now-hold.s;
+
+/* writing: the grain inside a letter goes one way, the grain outside goes the other */
+const pen=document.createElement('canvas');pen.width=W;pen.height=H;const pc=pen.getContext('2d',{willReadFrequently:true});
+let cols=W,rows=H;
+const FACE='"Arial Black","Helvetica Neue",Impact,sans-serif';
+function letter(str,size,cy,level){ /* -> cells of W*H, 0 outside */
+  pc.fillStyle='#000';pc.fillRect(0,0,W,H);pc.textAlign='center';pc.textBaseline='middle';
+  const set=z=>pc.font='900 '+z+'px '+FACE;set(size);
+  const max=cols*.9;let lines=[],line='';
+  for(const w of str.split(' ')){const t=line?line+' '+w:w;if(line&&pc.measureText(t).width>max){lines.push(line);line=w}else line=t}
+  lines.push(line);const wide=Math.max(...lines.map(l=>pc.measureText(l).width));if(wide>max){size=size*max/wide|0;set(size)}
+  const lh=size*1.02;lines.forEach((l,i)=>{const y=cy+(i-(lines.length-1)/2)*lh;
+    if(level){pc.lineJoin='round';pc.strokeStyle='#666';pc.lineWidth=7;pc.strokeText(l,W/2,y);pc.strokeStyle='#999';pc.lineWidth=3;pc.strokeText(l,W/2,y)}
+    pc.fillStyle='#fff';pc.fillText(l,W/2,y)});
+  const d=pc.getImageData(0,0,W,H).data,m=new Uint8Array(N);
+  for(let i=0;i<N;i++){const v=d[i*4];m[i]=v>200?(level?3:1):v>125?(level?1:v>127?1:0):v>70?(level?4:0):0}
+  const h=lines.length*lh+8;const hw=Math.min(wide,max)/2+9;return{m,y0:clamp(cy-h/2|0,0,H),y1:clamp(cy+h/2|0,0,H),x0:clamp(W/2-hw|0,0,W),x1:clamp(W/2+hw|0,0,W)}}
+const slot={say:null,num:null};let queue=[];
+function say(t,dur=5,over=false){if(queue.length<3&&!queue.some(q=>q.t===t)&&!(slot.say&&slot.say.t===t))queue.push({t,dur,over})}
+let still=matchMedia('(prefers-reduced-motion: reduce)').matches?.5:1;
+function write(dt){
+  if(slot.say){slot.say.dur-=dt;if(slot.say.dur<=0)slot.say=null}
+  const qi=slot.say?-1:queue.findIndex(q=>q.over||!hold);if(qi>=0){const q=queue.splice(qi,1)[0];slot.say={...letter(q.t,30,100+(rows*.16|0),false),t:q.t,dur:q.dur,x:0,age:0}}
+  const n=hold?String(Math.round(lag()))+(deep?' \u00b7 '+Math.round(now-deep.t):''):'';
+  if(!n)slot.num=null;else if(!slot.num||slot.num.t!==n)slot.num={...letter(n,34,100+rows/2-20|0,false),t:n,x:slot.num?slot.num.x:0,age:slot.num?slot.num.age:0};
+  for(const k of['say','num']){const o=slot[k];if(!o)continue;o.age+=dt;o.x+=dt*15*still*Math.min(1,o.age*1.5,k==='say'?Math.max(0,o.dur)*2:1);
+    const f=Math.floor(o.x);
+    for(let y=o.y0;y<o.y1;y++)for(let x=o.x0;x<o.x1;x++){const p=y*W+x,q=((o.m[p]?x-f:x+f)%W+W)%W;view[p]=skin[y*W+q]}}}
+
+/* light */
+const cv=document.getElementById('c'),cx=cv.getContext('2d'),img=cx.createImageData(W,H),px=new Uint32Array(img.data.buffer);
+const RING=[[24,29,28],[128,44,40],[205,146,74],[229,220,196],[78,122,128]];
+const pack=c=>(255<<24|c[2]<<16|c[1]<<8|c[0])>>>0;
+const mix=(a,b,k)=>a.map((v,i)=>Math.round(v+(b[i]-v)*k));
+const MEAN=[133,112,95],lut=new Uint32Array(21),MID=[158,148,136];lut[20]=pack([24,29,28]);
+RING.forEach((c,i)=>{lut[i]=pack(c);lut[i+5]=pack(mix(c,MEAN,.3))});
+function draw(dt){
+  moment(now,cur);
+  g=clamp(g+(hold?dt:-dt)/.3,0,1);
+  const L=lag(),F=L<-1e-6||stop>0;if(hold){if(L<0)foresee(now-L);moment(now-L,held)}
+  const T=hold&&hold.wait||0,k=stop>0||!T?0:clamp(1+L/Math.min(T,22),0,1);
+  for(let i=0;i<5;i++){const c=mix(i?RING[i]:MID,MID,.18);lut[10+i]=pack(mix(c,[196,96,74],.16*k));lut[15+i]=pack(mix(c,[8,150,168],.42*k))}
+  const n=g*N|0;
+  for(let i=0;i<N;i++){const p=order[i];
+    if(i<n){let v=cur[p]-held[p];if(deep)v-=deep.base[p];if(v<0)v+=5;if(v<0)v+=5;skin[p]=F?v+10:v}else skin[p]=cur[p]+5}
+  const st=stays();if(st){ /* it does not need your hand any more */
+    if(!st.stay){st.stay=1;say(st.m*D+' IS STAYING',6)}
+    moment(now-st.m*D,held);const k=clamp((now-since-420)/900,0,.55)*(1-g)*N|0;
+    for(let i=N-k;i<N;i++){const p=order[i];skin[p]=(cur[p]+5-held[p])%5}}
+  view.set(skin);
+  if(!hold&&hand.own){const hx=hand.x|0,hy=hand.y|0; /* a piece of the grain goes where you go */
+    for(let j=-11;j<=11;j++)for(let i=-11;i<=11;i++){const x=hx+i,y=hy+j;if(i*i+j*j<122&&x>=0&&y>=0&&x<W&&y<H)view[y*W+x]=skin[(100+j)*W+160+i]}}
+  write(dt);
+  if(T&&!stop)for(let p=0;p<N;p++)if(one[p])view[p]+=5;
+  if(T>8&&!stop)for(let j=-2;j<3;j++)for(let i=-2;i<3;i++)view[(74+j)*W+160+i]=20;
+  for(let p=0;p<N;p++)px[p]=lut[view[p]];
+  cx.putImageData(img,0,0)}
+
+/* sound: each cell, as it renews, is one sample. 32000 a second. left ear now, right ear then */
+let ac=null,band,when=0,heard=0,beat=0;
+function listen(){if(ac){ac.resume();return}
+  try{ac=new AudioContext();const G=ac.createGain(),lp=ac.createBiquadFilter();G.gain.setValueAtTime(0,ac.currentTime);G.gain.linearRampToValueAtTime(.06,ac.currentTime+7);
+    lp.type='lowpass';lp.frequency.value=2600;lp.Q.value=.3;band=ear(ac,lp);lp.connect(G).connect(ac.destination);heard=Math.floor(now/D*N)}catch(e){ac=null}}
+function ear(ctx,out){const sp=ctx.createChannelSplitter(2),mg=ctx.createChannelMerger(2),ap=ctx.createBiquadFilter();
+  ap.type='allpass';ap.Q.value=5;ap.frequency.value=20;sp.connect(mg,0,0);sp.connect(ap,1);ap.connect(mg,0,1);mg.connect(out);return{in:sp,ap}}
+const pitch=j=>290*2**((j%7)/5);
+function hear(){if(!ac)return;const c2=Math.floor(now/D*N),n=c2-heard;if(n<=0||n>N/4){heard=c2;return}
+  const b=ac.createBuffer(2,n,N/D),l=b.getChannelData(0),r=b.getChannelData(1);
+  for(let i=0;i<n;i++){const p=order[(heard+i)%N];l[i]=cur[p]/2-1;r[i]=hold?held[p]/2-1:l[i]}
+  heard=c2;const s=ac.createBufferSource();s.buffer=b;s.connect(band.in);
+  if(when<ac.currentTime+.02)when=ac.currentTime+.09;s.start(when);when+=n*D/N;
+  let near=null;const L=lag();if(hold)for(const q of res)if(Math.abs(L-q.m*D)<1.7)near=q;
+  band.ap.frequency.setTargetAtTime(near?pitch(near.m*Math.floor(now*1.6)):20,ac.currentTime,.04)}
+
+function fit(){const s=Math.max(innerWidth/W,innerHeight/H);cv.style.width=W*s+'px';cv.style.height=H*s+'px';cols=Math.min(W,innerWidth/s);rows=Math.min(H,innerHeight/s)}
+addEventListener('resize',fit);fit();
+function at(e){const b=cv.getBoundingClientRect();hand.x=(e.clientX-b.left)/b.width*W;hand.y=(e.clientY-b.top)/b.height*H;hand.own=true;alive();hand.moved=now}
+addEventListener('pointermove',at);
+let press=0,nth=0;const fingers=new Map();
+addEventListener('pointerdown',e=>{if(e.button)return;fingers.set(e.pointerId,e.clientY);if(fingers.size>1)return;at(e);press=performance.now();listen();if(hold&&hold.it)hold=null;
+  if(hold&&hold.lag>0){const b=new Uint8Array(N);moment(now,cur);moment(now-hold.lag,held);for(let p=0;p<N;p++)b[p]=(cur[p]+5-held[p])%5;deep={t:now,base:b}}
+  if(!hold){hold={s:now,by:1};if(++nth===3)say('OR SCROLL',6)}if(slot.say&&slot.say.dur>99)slot.say.dur=.5});
+function up(e){fingers.delete(e.pointerId);if(!fingers.size)deep=null;if(fingers.size||!hold)return;if(hold.by||performance.now()-press<260&&!stop)hold=null}
+addEventListener('pointerup',up);addEventListener('pointercancel',up);
+addEventListener('pointermove',e=>{if(fingers.size>1&&fingers.has(e.pointerId)){carry((e.clientY-fingers.get(e.pointerId))*-6);fingers.set(e.pointerId,e.clientY)}});
+function carry(d){alive();deep=null;if(stop)return;const l=lag(),a=l+clamp(d,-200,200)*.012*(1+Math.abs(l)/30);
+  hold={lag:clamp(l>.5?Math.max(0,a):a,-48,now-minE*D+2),z:performance.now()}}
+const words=new Map();let buf='',bufT=0;
+function utter(){const w=buf;buf='';if(w.length<2)return;const p=words.get(w),m=p===undefined?0:Math.round((now-p)/D);
+  words.set(w,now);
+  if(m<2||m>KEEP-4){say('ONCE',3);return}
+  inhabit(m,letter(w,90,100,true).m).word=w;say(m*D+' IS INHABITED')}
+addEventListener('keydown',e=>{if(e.metaKey||e.ctrlKey||e.altKey)return;alive();
+  if(e.key===' '||e.key==='Enter'){e.preventDefault();if(buf)utter();else if(!e.repeat&&!hold){hold={s:now,by:1};listen()}return}
+  if(e.key==='Escape'){hold=null;return}
+  if(e.key.length===1&&!e.repeat){buf=(buf+e.key.toUpperCase()).slice(-14);bufT=now}});
+addEventListener('keyup',e=>{if((e.key===' '||e.key==='Enter')&&hold&&hold.by)hold=null});
+let slip=null;
+addEventListener('blur',()=>{if(hold&&hold.by){slip={s:hold.s,t:performance.now()};hold=null}deep=null;fingers.clear()});
+addEventListener('wheel',e=>{e.preventDefault();carry(e.deltaMode?e.deltaY*30:e.deltaY)},{passive:false});
+
+function begin(){settle(3,1);settle(8,.6);settle(20,.4);
+  const a=new Uint8Array(N);for(let i=0;i<N;i++)a[i]=r5();layers.set(0,a);
+  for(let i=0;i<1800;i++)advance(.1);origin=moment(now,new Uint8Array(N))}
+
+/* things from outside */
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',async e=>{e.preventDefault();alive();const f=e.dataTransfer.files[0];if(!f||!/^image\//.test(f.type))return;
+  let b;try{b=await createImageBitmap(f)}catch(x){return}admit(b,f.size)});
+function admit(b,size){
+  pc.globalAlpha=1;pc.fillStyle='#000';pc.fillRect(0,0,W,H);const z=Math.max(W/b.width,H/b.height);pc.imageSmoothingEnabled=z!==1;
+  pc.drawImage(b,(W-b.width*z)/2,(H-b.height*z)/2,b.width*z,b.height*z);const d=pc.getImageData(0,0,W,H).data;
+  if(b.width===W&&b.height===H){const f=new Uint8Array(N).fill(9);let ok=0;
+    for(let p=0;p<N;p++)for(let v=0;v<5;v++){const c=lut[v+5];if(Math.abs((c&255)-d[p*4])+Math.abs((c>>8&255)-d[p*4+1])+Math.abs((c>>16&255)-d[p*4+2])<9){f[p]=v;ok++;break}}
+    if(ok>N*.95){let be=-1,bs=0;const hit=i=>{const a=layers.get(i);let c=0;if(a)for(let j=0;j<4000;j++){const p=order[j*16];if(a[p]===f[p])c++}return c/4000};
+      const E=Math.floor(now/D);for(let i=minE;i<E;i++){const q=hit(i)+hit(i+1);if(q>bs){bs=q;be=i}}
+      if(bs<.95){say('NO ONE WAS THERE');return}
+      hold={s:clamp((be+clamp((hit(be+1)-.2)/.8,0,1))*D,minE*D,now)};return}}
+  const l=new Float32Array(N);for(let p=0;p<N;p++)l[p]=d[p*4]*.3+d[p*4+1]*.59+d[p*4+2]*.11+Math.random()*.01;
+  const o=l.slice().sort(),c=[.24,.48,.68,.86].map(k=>o[N*k|0]),as=[0,1,4,2,3],m=new Uint8Array(N);
+  for(let p=0;p<N;p++){let k=0;while(k<4&&l[p]>=c[k])k++;m[p]=as[k]}
+  const g=4+size%17;inhabit(g,m);say(g*D+' IS INHABITED')}
+
+/* leaving */
+const b64=a=>{let o='';for(let i=0;i<a.length;i+=8192)o+=String.fromCharCode(...a.subarray(i,i+8192));return btoa(o)};
+const un64=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+const pk=a=>{const o=new Uint8Array(Math.ceil(N/3)),z=v=>v>4||v===undefined?0:v;for(let i=0,j=0;i<N;i+=3)o[j++]=z(a[i])+5*z(a[i+1])+25*z(a[i+2]);return o};
+const unpk=o=>{const a=new Uint8Array(N);for(let i=0,j=0;i<N;i+=3){const v=o[j++];a[i]=v%5;a[i+1]=(v/5|0)%5;a[i+2]=v/25|0}return a};
+let db=null,saved=-1;
+const open=()=>new Promise(r=>{try{const q=indexedDB.open('neither',1);q.onupgradeneeded=()=>q.result.createObjectStore('l');q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)}catch(e){r(null)}});
+function store(){const e=Math.floor(now/D)-1;if(!db||e<=saved||!layers.get(e))return;
+  try{const o=db.transaction('l','readwrite').objectStore('l');for(let i=Math.max(saved+1,e-60);i<=e;i++)if(layers.get(i))o.put(pk(layers.get(i)),i);o.delete(IDBKeyRange.upperBound(e-150));saved=e}catch(x){}}
+function leave(){if(!origin||stop)return;const e=Math.floor(now/D),near=[];for(let i=e-1;i<=e+1;i++)near.push(layers.get(i)?b64(pk(whole(i))):'');
+  const T=[];for(let i=Math.max(0,Math.floor(now*10)-6000);i<=Math.floor(now*10);i++)T.push(Math.round(tx[i&TM])+' '+Math.round(ty[i&TM])+(tv[i&TM]?'+':''));
+  try{localStorage.setItem('neither',JSON.stringify({v:3,now,left:Date.now(),near,T:T.join(),o:b64(pk(origin)),kept:hold&&!hold.it&&!hold.wait&&lag()>=0?now-lag():!hold&&slip&&performance.now()-slip.t<1500?slip.s:null,since,port:b64(Uint8Array.from(port,v=>Math.min(255,Math.log2(1+v)*18))),
+    res:res.map(r=>({m:r.m,w:r.w,word:r.word,fig:r.fig,k:r.mask&&!r.word&&!r.fig?b64(pk(r.mask)):undefined})),words:[...words].slice(-30)}))}catch(x){}}
+function whole(i){const e=Math.floor(now/D),n=(now/D-e)*N|0;if(i<=e)return layers.get(i);const a=layers.get(i).slice();for(let j=n;j<N;j++)a[order[j]]=0;return a}
+addEventListener('pagehide',leave);addEventListener('visibilitychange',()=>{if(document.hidden)leave()});
+let away=null;
+async function wake(){try{await rouse()}catch(e){ /* could not be remembered: it is the first time again */
+  layers.clear();res=[];now=minE=0;since=180;hold=away=origin=null;hand.own=false;tv.fill(0);port.fill(0);mark.fill(0);words.clear();saved=-1;
+  try{localStorage.removeItem('neither');db&&db.transaction('l','readwrite').objectStore('l').clear()}catch(x){}
+  begin();say('HOLD THIS',1e9)}}
+async function rouse(){
+  let m=null;try{m=JSON.parse(localStorage.getItem('neither'))}catch(e){}
+  db=await open();
+  if(!m){begin();say('HOLD THIS',1e9);return}
+  if(m.v!==3)throw 0;now=m.now;origin=unpk(un64(m.o));const e=Math.floor(now/D);
+  m.near.forEach((v,i)=>{if(v)layers.set(e-1+i,unpk(un64(v)))});
+  {const a=layers.get(e+1);if(a){const n=(now/D-e)*N|0;for(let j=n;j<N;j++)a[order[j]]=FREE}}
+  if(db)await new Promise(r=>{try{const o=db.transaction('l').objectStore('l'),k=o.getAllKeys(),v=o.getAll();v.onsuccess=()=>{k.result.forEach((x,i)=>{if(x<e-1)layers.set(x,unpk(v.result[i]))});r()};v.onerror=r}catch(x){r()}});
+  minE=e-1;while(layers.has(minE-1))minE--;for(const k of[...layers.keys()])if(k<minE)layers.delete(k);saved=e-2;
+  const T=m.T.split(','),s0=Math.floor(now*10)-T.length+1;T.forEach((v,i)=>{const q=v.split(' ');tx[s0+i&TM]=+q[0];ty[s0+i&TM]=parseInt(q[1]);tv[s0+i&TM]=v.endsWith('+')?1:0});
+  since=m.since;un64(m.port).forEach((v,p)=>{port[p]=2**(v/18)-1;const w=port[p];mark[p]=w<.25?0:1+(Math.log2(1+w*3)*1.6|0)%4});
+  hand.x=tx[Math.floor(now*10)&TM];hand.y=ty[Math.floor(now*10)&TM];hand.own=true;hand.moved=now-9;
+  for(const r of m.res){const q=settle(r.m,r.w,r.fig?one:r.word?letter(r.word,90,100,true).m:r.k?unpk(un64(r.k)):null);q.word=r.word;q.fig=r.fig}
+  for(const w of m.words)words.set(...w);
+  const gone=(Date.now()-m.left)/1000,n=[[86400,'DAY'],[3600,'HOUR'],[60,'MINUTE'],[1,'SECOND']].find(q=>gone>=q[0])||[1,'SECOND'],c=Math.max(1,Math.floor(gone/n[0]));
+  if(m.kept!==null&&m.kept>=minE*D-.01){hold={s:m.kept,gone:1};nth=9;
+    away={f:moment(m.kept,new Uint8Array(N)),m:letter(c+' '+n[1]+(c>1?'S':'')+' WITHOUT YOU',44,100,true).m,till:now+40}}
+  else say('AGAIN',5)}
+
+let last=0,stop=0;
+function step(dt){
+  if(stop>0){stop-=dt;draw(dt);if(stop<=0){stop=0;const m=Math.max(2,Math.round(hold.wait/D));hold=null;g=0;res=[];S.fill(0);since=now;inhabit(m,one).fig=1;say('NO ONE',4);say(m*D+' IS INHABITED')}return}
+  if(hold&&hold.lag<0&&performance.now()-hold.z>700){const w=-hold.lag;hold={s:now+w,wait:w};if(w>8)say('WATCH THE STILL PLACE',4,true)}
+  if(hold&&slot.say&&slot.say.dur>99)slot.say.dur=.5;
+  att=deep?-1:hold?lag():stays()?stays().m*D:-1;
+  if(hold&&hold.wait&&now+dt>=hold.s){advance(Math.max(0,hold.s-now));if(hold.wait>8){stop=8;g=1}else hold=null}
+  else advance(dt);
+  draw(dt);hear();const c=res.map(r=>r.m*D).join('  ')||'\u2014';if(c!==document.title)document.title=c}
+function tick(ms){requestAnimationFrame(tick);const dt=Math.min(.1,(ms-last)/1000);if(dt<.03)return;last=ms;step(dt)}
+wake().then(()=>requestAnimationFrame(tick));
+</script>
